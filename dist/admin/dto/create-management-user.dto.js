@@ -37,7 +37,6 @@ _ts_decorate([
 _ts_decorate([
     (0, _classvalidator.IsIn)([
         'admin',
-        'marketing',
         'sales',
         'support'
     ]),

@@ -13,6 +13,7 @@ const _typeorm = require("@nestjs/typeorm");
 const _supportcontroller = require("./support.controller");
 const _supportservice = require("./support.service");
 const _contactentity = require("./contact.entity");
+const _rolesguard = require("../auth/roles.guard");
 function _ts_decorate(decorators, target, key, desc) {
     var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
     if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
@@ -32,7 +33,8 @@ SupportModule = _ts_decorate([
             _supportcontroller.SupportController
         ],
         providers: [
-            _supportservice.SupportService
+            _supportservice.SupportService,
+            _rolesguard.RolesGuard
         ]
     })
 ], SupportModule);
