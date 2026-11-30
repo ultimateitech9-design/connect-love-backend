@@ -7,9 +7,10 @@ import { Contact } from '../support/contact.entity';
 import { Payment } from '../platform/payment.entity';
 import { VerificationRequest } from '../platform/verification-request.entity';
 import { RolesGuard } from '../auth/roles.guard';
+import { Agent } from '../agents/agent.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User, Contact, Payment, VerificationRequest])],
+  imports: [TypeOrmModule.forFeature([User, Contact, Payment, VerificationRequest, Agent])],
   controllers: [AdminController],
   providers: [AdminService, RolesGuard],
 })

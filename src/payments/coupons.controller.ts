@@ -44,7 +44,10 @@ export class CouponsController {
       if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) throw new BadRequestException('Usage limit must be at least 1.');
       result.maxUses = maxUses;
     }
-    if (body.active !== undefined) result.active = Boolean(body.active);
+    if (body.active !== undefined) {
+      if (typeof body.active !== 'boolean') throw new BadRequestException('Active must be true or false.');
+      result.active = body.active;
+    }
     return result;
   }
 
@@ -56,19 +59,30 @@ export class CouponsController {
 
   @Patch(':id')
   async update(@Param('id') id: string, @Body() body: CouponInput) {
-    const coupon = await this.coupons.findOne({ where: { id } });
-    if (!coupon) throw new NotFoundException('Coupon not found.');
-    Object.assign(coupon, this.values(body, true));
-    try { return await this.coupons.save(coupon); }
+    const values = this.values(body, true);
+    try {
+      return await this.coupons.manager.transaction(async manager => {
+        const repo = manager.getRepository(Coupon);
+        const coupon = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+        if (!coupon) throw new NotFoundException('Coupon not found.');
+        // Serialize status changes with coupon redemption; never overwrite usage
+        // using an entity read before a concurrent payment completed.
+        Object.assign(coupon, values);
+        return repo.save(coupon);
+      });
+    }
     catch (error: any) { if (error?.code === 'ER_DUP_ENTRY') throw new BadRequestException('This coupon code already exists.'); throw error; }
   }
 
   @Delete(':id')
   async remove(@Param('id') id: string) {
-    const coupon = await this.coupons.findOne({ where: { id } });
-    if (!coupon) throw new NotFoundException('Coupon not found.');
-    if (coupon.usedCount > 0) { coupon.active = false; await this.coupons.save(coupon); return { deactivated: true }; }
-    await this.coupons.remove(coupon);
-    return { deleted: true };
+    return this.coupons.manager.transaction(async manager => {
+      const repo = manager.getRepository(Coupon);
+      const coupon = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (coupon) await repo.remove(coupon);
+      // Payments and wallet transactions retain their couponCode/discount
+      // snapshots independently. Deleting a used coupon keeps that history.
+      return { deleted: true };
+    });
   }
 }

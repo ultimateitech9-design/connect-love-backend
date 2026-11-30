@@ -7,6 +7,7 @@ import { Payment } from '../platform/payment.entity';
 import { VerificationRequest } from '../platform/verification-request.entity';
 import * as bcrypt from 'bcryptjs';
 import { CreateManagementUserDto } from './dto/create-management-user.dto';
+import { Agent } from '../agents/agent.entity';
 
 @Injectable()
 export class AdminService {
@@ -79,27 +80,47 @@ export class AdminService {
   }
 
   async createManagementUser(body: CreateManagementUserDto, creatorRole?: string) {
-    if ((body.role === 'admin' || body.role === 'user') && creatorRole !== 'super_admin') {
-      throw new ForbiddenException('Only a Super Admin can create Admin or User accounts.');
+    if (!['admin', 'super_admin'].includes(creatorRole || '')) throw new ForbiddenException('Management account creation requires admin access.');
+    if (['admin', 'user', 'agent', 'super_admin'].includes(body.role) && creatorRole !== 'super_admin') {
+      throw new ForbiddenException('Only a Super Admin can create this account role.');
     }
     const email = body.email.trim().toLowerCase();
-    const existing = await this.userRepo.findOne({ where: { email } });
-    if (existing) throw new ConflictException('An ID with this email already exists.');
+    const agents = this.userRepo.manager.getRepository(Agent);
+    const [existingUser, existingAgent] = await Promise.all([this.userRepo.findOne({ where: { email } }), agents.findOne({ where: { email } })]);
+    if (existingUser || existingAgent) throw new ConflictException('An ID with this email already exists.');
+    const password = await bcrypt.hash(body.password, 12);
+    try {
+      if (body.role === 'agent') {
+        const agent = await agents.save(agents.create({ name: body.name.trim(), email, password, status: 'active' }));
+        const { password: _, ...safeAgent } = agent as any;
+        return { message: 'Agent ID created successfully.', user: { ...safeAgent, role: 'agent' }, loginPath: '/coordinator/login', dashboardPath: '/coordinator/dashboard' };
+      }
 
-    const isRegularUser = body.role === 'user';
-    const user = await this.userRepo.save(this.userRepo.create({
-      name: body.name.trim(),
-      email,
-      password: await bcrypt.hash(body.password, 12),
-      role: body.role,
-      plan: isRegularUser ? 'free' : 'platinum',
-      status: 'active',
-      isVerified: !isRegularUser,
-      onboardingCompleted: !isRegularUser,
-    }));
+      const isRegularUser = body.role === 'user';
+      const user = await this.userRepo.save(this.userRepo.create({
+        name: body.name.trim(),
+        email,
+        password,
+        role: body.role,
+        plan: isRegularUser ? 'free' : 'platinum',
+        status: 'active',
+        isVerified: !isRegularUser,
+        onboardingCompleted: !isRegularUser,
+      }));
 
-    const { password: _, ...safeUser } = user as any;
-    return { message: isRegularUser ? 'User account created successfully.' : 'Management ID created successfully.', user: safeUser };
+      const { password: _, ...safeUser } = user as any;
+      const paths = {
+        user: { loginPath: '/login', dashboardPath: '/user/discover' },
+        super_admin: { loginPath: '/management/super-admin', dashboardPath: '/super-admin' },
+        admin: { loginPath: '/management/admin', dashboardPath: '/admin' },
+        sales: { loginPath: '/management/sales', dashboardPath: '/sales' },
+        support: { loginPath: '/management/support', dashboardPath: '/support' },
+      };
+      return { message: isRegularUser ? 'User account created successfully.' : 'Management ID created successfully.', user: safeUser, ...paths[body.role] };
+    } catch (error) {
+      if (error?.code === 'ER_DUP_ENTRY') throw new ConflictException('An ID with this email already exists.');
+      throw error;
+    }
   }
 
   async updateUserStatus(id: string, status: string) {

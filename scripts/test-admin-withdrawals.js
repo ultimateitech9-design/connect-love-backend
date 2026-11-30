@@ -30,6 +30,10 @@ async function run(){
  await rewards.insert(Array.from({length:10},()=>({id:randomUUID(),referralId:randomUUID(),userId:a.id,kind:'invitation',amountPaise:10000,unlockAt:new Date(Date.now()-86400000)})));
  const bank=await payouts.createAccount('user',a.id,{method:'bank',accountHolder:'Referral Woman Holder',accountNumber:'123456789012',bankName:'Test Bank',ifsc:'SBIN0001234'});
  const upi=await payouts.createAccount('user',b.id,{method:'upi',upiId:'earnings-test@upi'});
+ assert.equal((await payouts.withdrawals('user',b.id)).minimum,1000);
+ for(const amount of [500,999])await assert.rejects(payouts.requestWithdrawal('user',b.id,{coins:amount,accountId:upi.id}),/Minimum withdrawal is 1000 coins/);
+ assert.equal((await users.findOneBy({id:b.id})).earnedCoinBalance,coins,'below-minimum requests never deduct earnings');
+ assert.equal(await txs.count(),0,'below-minimum requests never create payouts');
  const ref=await payouts.requestReferralWithdrawal(a.id,{requestId:randomUUID(),amountPaise:100000,accountId:bank.id});
  const earned=await payouts.requestWithdrawal('user',b.id,{coins,accountId:upi.id});
  await payouts.updateAccount('user',a.id,bank.id,{method:'bank',accountHolder:'Changed Holder',bankName:'Changed Bank',ifsc:'SBIN0001234'});

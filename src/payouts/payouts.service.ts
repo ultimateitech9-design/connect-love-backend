@@ -12,6 +12,7 @@ import { CoinTransaction } from '../users/coin-transaction.entity';
 import { PayoutAccount, PayoutMethod, PayoutOwnerType } from './payout-account.entity';
 
 export const MIN_WITHDRAWAL_COINS = Math.max(1, Number(process.env.MIN_WITHDRAWAL_COINS || 500));
+export const MEMBER_MIN_WITHDRAWAL_COINS = 1000;
 const MAX_SAVED_ACCOUNTS = 5;
 
 export type PayoutInput = {
@@ -221,8 +222,9 @@ export class PayoutsService {
    */
   async requestWithdrawal(ownerType: PayoutOwnerType, ownerId: string, request: WithdrawalRequest) {
     const coins = Number(request.coins);
-    if (!Number.isInteger(coins) || coins < MIN_WITHDRAWAL_COINS || coins > 1_000_000) {
-      throw new BadRequestException(`Minimum withdrawal is ${MIN_WITHDRAWAL_COINS} coins.`);
+    const minimum = ownerType === 'user' ? MEMBER_MIN_WITHDRAWAL_COINS : MIN_WITHDRAWAL_COINS;
+    if (!Number.isInteger(coins) || coins < minimum || coins > 1_000_000) {
+      throw new BadRequestException(`Minimum withdrawal is ${minimum} coins.`);
     }
     const payout = await this.payoutFor(ownerType, ownerId, request);
     const valuePaise = Math.max(1, Number(process.env.COIN_WITHDRAWAL_VALUE_PAISE || 100));
@@ -366,7 +368,7 @@ export class PayoutsService {
       take: 20,
     });
     return {
-      minimum: MIN_WITHDRAWAL_COINS,
+      minimum: ownerType === 'user' ? MEMBER_MIN_WITHDRAWAL_COINS : MIN_WITHDRAWAL_COINS,
       items: rows.map((row) => {
         let details: Partial<PayoutDetails> = {};
         try { details = row.payoutDetails ? JSON.parse(row.payoutDetails) : {}; } catch { /* old rows */ }
