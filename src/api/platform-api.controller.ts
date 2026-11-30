@@ -1,8 +1,7 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards, UseInterceptors } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
-import { AuthGuard } from '@nestjs/passport';
 import { User } from '../users/user.entity';
 import { Contact } from '../support/contact.entity';
 import { MatchRelation, MatchStatus } from '../matches/match.entity';
@@ -22,6 +21,9 @@ import { AdminAgentStatusDto } from '../admin/admin-agent-status.dto';
 import { PaymentsService } from '../payments/payments.service';
 import { MessagesGateway } from '../messages/messages.gateway';
 import sharp from 'sharp';
+import { AdminDashboardService } from './admin-dashboard.service';
+import { AdminLogsQueryDto } from './admin-logs-query.dto';
+import { AdminReadTiming, AdminTimedAuthGuard } from './admin-read-timing';
 
 export class CreatePlatformUserDto {
   @IsString()
@@ -263,7 +265,7 @@ export class ActivateUserPlanDto {
 }
 
 @Controller('api')
-@UseGuards(AuthGuard('jwt'), RolesGuard)
+@UseGuards(AdminTimedAuthGuard, RolesGuard)
 @Roles('admin', 'super_admin')
 export class PlatformApiController {
   constructor(
@@ -291,6 +293,7 @@ export class PlatformApiController {
     private readonly adminAccounts: AdminAccountsService,
     private readonly paymentsService: PaymentsService,
     private readonly messagesGateway: MessagesGateway,
+    private readonly dashboardReads: AdminDashboardService,
   ) {}
 
   private async creationOrigins(users: User[]) {
@@ -430,68 +433,10 @@ export class PlatformApiController {
   }
 
   @Get('dashboard')
-  async dashboard(@Req() request: any) {
-    const agents = this.requestUser(request).role === 'super_admin'
-      ? await this.userRepo.manager.getRepository(Agent).find({ where: { status: Not('deleted') }, select: ['id', 'createdAt', 'status'] }) : [];
-    const [totalUsers, activeUsers, premiumUsers, matchesDone, pendingReports, revenue, users, matches, payments, reports] = await Promise.all([
-    this.userRepo.count(),
-    this.userRepo.count({ where: { status: 'active' } }),
-    this.userRepo.createQueryBuilder('user')
-      .where('user.plan IN (:...paidPlans)', { paidPlans: ['gold', 'platinum'] })
-      .andWhere('(user.planExpiresAt IS NULL OR user.planExpiresAt > :now)', { now: new Date() })
-      .getCount(),
-    this.matchRepo.count({ where: { status: MatchStatus.MATCHED } }),
-    this.contactRepo.count({ where: { status: 'open' } }),
-    this.paymentRepo
-      .createQueryBuilder('payment')
-      .select('COALESCE(SUM(payment.amount), 0)', 'total')
-      .where('payment.status = :status', { status: 'successful' })
-      .getRawOne(),
-    this.userRepo.find({ select: ['createdAt', 'plan', 'planExpiresAt', 'status'] }),
-    this.matchRepo.find({ select: ['createdAt'] }),
-    this.paymentRepo.find({ where: { status: 'successful' }, select: ['amount', 'createdAt'] }),
-    this.contactRepo.find({ select: ['createdAt', 'status'] }),
-    ]);
-    const totalRevenue = Number(revenue?.total || 0);
-    const now = Date.now();
-    const currentStart = now - 30 * 86400000;
-    const previousStart = now - 60 * 86400000;
-    const countPeriod = <T extends { createdAt: Date }>(rows: T[], start: number, end: number) =>
-      rows.filter((row) => new Date(row.createdAt).getTime() >= start && new Date(row.createdAt).getTime() < end).length;
-    const sumPeriod = (rows: Payment[], start: number, end: number) =>
-      rows.filter((row) => new Date(row.createdAt).getTime() >= start && new Date(row.createdAt).getTime() < end)
-        .reduce((sum, row) => sum + Number(row.amount), 0);
-    const monthly: Record<string, { m: string; users: number; matches: number }> = {};
-    const ensureMonth = (date: Date) => {
-      const key = date.toLocaleString('en-US', { month: 'short' });
-      monthly[key] ||= { m: key, users: 0, matches: 0 };
-      return monthly[key];
-    };
-    users.forEach((user) => {
-      ensureMonth(user.createdAt).users += 1;
-    });
-    matches.forEach((match) => {
-      ensureMonth(match.createdAt).matches += 1;
-    });
-    agents.forEach(agent => { ensureMonth(agent.createdAt).users += 1; });
-    const growth = Object.values(monthly);
-    const agentStats = this.requestUser(request).role === 'super_admin' ? [
-      { label: 'Agent-created Users', value: String(await this.userRepo.countBy({ createdByAgentId: Not(IsNull()) })), delta: 'Live DB' },
-      { label: 'Registered Agents', value: String(agents.length), delta: 'Live DB' },
-    ] : [];
-
-    return {
-      stats: [
-        ...agentStats,
-        { label: 'Total Users', value: String(totalUsers + agents.length), delta: this.periodDelta(countPeriod([...users, ...agents], currentStart, now), countPeriod([...users, ...agents], previousStart, currentStart)) },
-        { label: 'Active Users', value: String(activeUsers + agents.filter(agent => agent.status === 'active').length), delta: 'Live DB' },
-        { label: 'Matches Done', value: String(matchesDone), delta: this.periodDelta(countPeriod(matches, currentStart, now), countPeriod(matches, previousStart, currentStart)) },
-        { label: 'Total Revenue', value: `\u20B9${totalRevenue.toLocaleString()}`, delta: this.periodDelta(sumPeriod(payments, currentStart, now), sumPeriod(payments, previousStart, currentStart)) },
-        { label: 'Pending Reports', value: String(pendingReports), delta: this.periodDelta(countPeriod(reports, currentStart, now), countPeriod(reports, previousStart, currentStart)) },
-        { label: 'Premium Users', value: String(premiumUsers), delta: this.periodDelta(countPeriod(users.filter((user) => user.plan !== 'free' && (!user.planExpiresAt || new Date(user.planExpiresAt).getTime() > now)), currentStart, now), countPeriod(users.filter((user) => user.plan !== 'free' && (!user.planExpiresAt || new Date(user.planExpiresAt).getTime() > now)), previousStart, currentStart)) },
-      ],
-      growth,
-    };
+  @UseInterceptors(AdminReadTiming)
+  dashboard(@Req() request: any) {
+    const actor = this.requestUser(request);
+    return this.dashboardReads.dashboard(actor.role, actor.userId);
   }
 
   @Get('agents')
@@ -1572,28 +1517,9 @@ export class PlatformApiController {
 
   @Get('logs')
   @Roles('super_admin')
-  async logs() {
-    const logs = await this.auditRepo.find({ order: { createdAt: 'DESC' }, take: 250 });
-    const now = Date.now();
-    return {
-      logs: logs.map((log) => ({
-        id: log.id,
-        user: log.user,
-        activity: log.activity,
-        ipAddress: log.ipAddress,
-        action: log.action,
-        module: log.module,
-        role: log.role,
-        device: log.device,
-        loginAt: log.loginAt,
-        lastActivityAt: log.lastActivityAt,
-        logoutAt: log.logoutAt,
-        durationSeconds: log.loginAt
-          ? (log.durationSeconds ?? Math.max(0, Math.floor((now - new Date(log.loginAt).getTime()) / 1000)))
-          : null,
-        createdAt: log.createdAt,
-      })),
-    };
+  @UseInterceptors(AdminReadTiming)
+  logs(@Req() request: any, @Query() query: AdminLogsQueryDto) {
+    return this.dashboardReads.logs(this.requestUser(request).role, query);
   }
 
   @Get('super-admin')

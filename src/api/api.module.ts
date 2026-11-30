@@ -16,6 +16,10 @@ import { UserActivityService } from '../users/user-activity.service';
 import { AdminAccountsService } from '../admin/admin-accounts.service';
 import { PaymentsModule } from '../payments/payments.module';
 import { MessagesModule } from '../messages/messages.module';
+import { AdminDashboardService } from './admin-dashboard.service';
+import { AdminReadCache } from './admin-read-cache';
+import { AdminReadInvalidation } from './admin-read-invalidation';
+import { AdminReadTiming, AdminTimedAuthGuard } from './admin-read-timing';
 
 @Module({
   imports: [
@@ -35,6 +39,6 @@ import { MessagesModule } from '../messages/messages.module';
     ]),
   ],
   controllers: [PlatformApiController],
-  providers: [RolesGuard, UserActivityService, AdminAccountsService],
+  providers: [RolesGuard, UserActivityService, AdminAccountsService, AdminDashboardService, AdminReadCache, AdminReadInvalidation, AdminReadTiming, AdminTimedAuthGuard],
 })
 export class ApiModule {}
